@@ -97,12 +97,24 @@ final class PhoneMirrorConnector: ObservableObject {
             // has the Screen Mirroring tile.
             show(NSLocalizedString("Opening Control Center…", comment: "Mirror connect status"))
             var tile: CGPoint?
+            var remembered = false
             var listOpen = false
             var pulls = 0
-            for _ in 0..<6 where tile == nil && !listOpen {
+            looking: for _ in 0..<6 where tile == nil && !listOpen {
                 switch await controlCenterState(size: size, receiverName: name) {
-                case let .firstPage(point):
+                case let .firstPage(point?):
                     tile = point
+                    Self.rememberTile(point, window: name)
+                case .firstPage(nil):
+                    // The tile is on this page, but the tree gives no place
+                    // for it: where it was last time, if known.
+                    guard let point = Self.rememberedTile(window: name, size: size) else {
+                        log("Screen Mirroring is on this page, but its place is unknown")
+                        break looking
+                    }
+                    log("Screen Mirroring tile where it was last time, \(Int(point.x)),\(Int(point.y))")
+                    tile = point
+                    remembered = true
                 case .mirroringList:
                     listOpen = true
                 case .otherPage:
@@ -118,6 +130,13 @@ final class PhoneMirrorConnector: ObservableObject {
                 show(NSLocalizedString("Tapping Screen Mirroring…", comment: "Mirror connect status"))
                 try await cc { try await self.client.tap(at: tile, baseURL: base, sessionID: $0) }
                 try await Task.sleep(nanoseconds: 1_500_000_000)
+                if remembered, await !listOpens(size: size, receiverName: name, base: base) {
+                    // The tiles moved: forget the place rather than tap it again.
+                    log("The Screen Mirroring list did not open there")
+                    Self.forgetTile(window: name)
+                    await closeControlCenter(size: size, receiverName: name)
+                    throw PhoneMirrorError.controlCenterClosed
+                }
             } else if !listOpen {
                 await closeControlCenter(size: size, receiverName: name)
                 throw PhoneMirrorError.controlCenterClosed
@@ -169,9 +188,42 @@ final class PhoneMirrorConnector: ObservableObject {
 
     private enum ControlCenterState {
         case closed
-        case firstPage(tile: CGPoint)
+        /// `tile` nil: the tree lists the Screen Mirroring tile without a frame.
+        case firstPage(tile: CGPoint?)
         case mirroringList
         case otherPage
+    }
+
+    /// Where the Screen Mirroring tile was the last time the tree gave its
+    /// frame, for each window's iPhone, in points.
+    static func tileKey(window: String) -> String { WindowSetting.key(AppBrand.key("mirroringTile"), window: window) }
+
+    static func rememberTile(_ point: CGPoint, window: String, defaults: UserDefaults = AppData.preferences) {
+        defaults.set([Double(point.x), Double(point.y)], forKey: tileKey(window: window))
+    }
+
+    static func rememberedTile(window: String, size: CGSize, defaults: UserDefaults = AppData.preferences) -> CGPoint? {
+        guard let xy = defaults.array(forKey: tileKey(window: window)) as? [Double], xy.count == 2 else { return nil }
+        let point = CGPoint(x: xy[0], y: xy[1])
+        // Only on a screen it fits (another iPhone in this window).
+        guard point.x > 0, point.y > 0, point.x < size.width, point.y < size.height else { return nil }
+        return point
+    }
+
+    static func forgetTile(window: String, defaults: UserDefaults = AppData.preferences) {
+        defaults.removeObject(forKey: tileKey(window: window))
+    }
+
+    /// The Screen Mirroring list is up, within a few seconds: from the
+    /// tree, or the receiver's name on the screenshot (its rows may come
+    /// without frames too).
+    private func listOpens(size: CGSize, receiverName: String, base: String) async -> Bool {
+        for attempt in 0..<4 {
+            if attempt > 0 { try? await Task.sleep(nanoseconds: 700_000_000) }
+            if case .mirroringList = await controlCenterState(size: size, receiverName: receiverName) { return true }
+            if attempt >= 1, await readOnScreen(receiverName, size: size, base: base) != nil { return true }
+        }
+        return false
     }
 
     private var ccBase = ""
@@ -204,7 +256,11 @@ final class PhoneMirrorConnector: ObservableObject {
         if list.contains(where: { $0.width > size.width * 0.7 }) {
             return .mirroringList
         }
-        if let tile = await mirroringTile(size: size) { return .firstPage(tile: tile) }
+        switch await mirroringTile(size: size) {
+        case let .at(point): return .firstPage(tile: point)
+        case .withoutFrame: return .firstPage(tile: nil)
+        case .absent: break
+        }
         let anyPage = await frames("name BEGINSWITH 'ccui-' OR name BEGINSWITH 'cc-' OR name IN "
                                    + "{'wifi-button', 'airplane-mode-button', 'bluetooth-button', 'mru-router-upper', 'focus-modes-ui'}")
         return anyPage.isEmpty ? .closed : .otherPage
@@ -233,17 +289,34 @@ final class PhoneMirrorConnector: ObservableObject {
         try await Task.sleep(nanoseconds: 1_200_000_000)
     }
 
+    enum TileLookup: Equatable {
+        case at(CGPoint)
+        /// Listed on this page, but with no usable frame.
+        case withoutFrame
+        case absent
+    }
+
     /// The Screen Mirroring tile, from the accessibility tree only, and only
-    /// when it lies on screen: a guessed place once opened Apple Music.
-    private func mirroringTile(size: CGSize) async -> CGPoint? {
-        let found = await frames("type == 'XCUIElementTypeButton' AND (label CONTAINS[c] 'synchronisierung' "
-                                 + "OR label CONTAINS[c] 'mirroring' OR name CONTAINS[c] 'mirroring') AND NOT (label CONTAINS[c] 'stop')")
+    /// when it lies on screen: a guessed place once opened Apple Music. iOS 18
+    /// can list Control Center's tiles as icons with no frame, and splits
+    /// the German label with a soft hyphen ("Synchroni-sierung").
+    private func mirroringTile(size: CGSize) async -> TileLookup {
+        let found = await frames("(type == 'XCUIElementTypeButton' OR type == 'XCUIElementTypeIcon') AND "
+                                 + "(label CONTAINS[c] 'synchroni' OR label CONTAINS[c] 'mirror' OR name CONTAINS[c] 'mirror') "
+                                 + "AND NOT (label CONTAINS[c] 'stop')")
+        let lookup = Self.tile(in: found, size: size)
+        if case let .at(point) = lookup { log("Screen Mirroring tile at \(Int(point.x)),\(Int(point.y))") }
+        return lookup
+    }
+
+    static func tile(in frames: [CGRect], size: CGSize) -> TileLookup {
         let screen = CGRect(origin: .zero, size: size)
-        guard let frame = found.first(where: {
+        if let frame = frames.first(where: {
             $0.width >= 30 && $0.height >= 30 && $0.width < size.width * 0.9 && screen.contains(CGPoint(x: $0.midX, y: $0.midY))
-        }) else { return nil }
-        log("Screen Mirroring tile at \(Int(frame.midX)),\(Int(frame.midY))")
-        return CGPoint(x: frame.midX, y: frame.midY)
+        }) {
+            return .at(CGPoint(x: frame.midX, y: frame.midY))
+        }
+        return frames.contains { $0.width < 1 || $0.height < 1 } ? .withoutFrame : .absent
     }
 
     private func receiverRow(name: String, size: CGSize, base: String) async throws -> CGPoint? {
