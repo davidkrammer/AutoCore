@@ -788,13 +788,23 @@ final class AppModel: ObservableObject {
 
     /// A ready touch-control address while nothing is mirrored: the runner
     /// still running from before, or a new one started over Wi-Fi on the
-    /// iPhone this window used last.
+    /// iPhone this window used last. A window that has used an iPhone stays
+    /// with it: when that iPhone is out of reach this fails, and never
+    /// starts touch control (and taps Control Center) on another iPhone.
     func touchEndpointWithoutAirPlay(progress: @escaping @MainActor (String) -> Void) async throws -> String {
         await wdaReleaseTask?.value
         let defaults = AppData.preferences
+        let windowDevice = defaults.string(forKey: lastTouchDeviceKey).flatMap { $0.isEmpty ? nil : $0 }
+        if let windowDevice, let running = wdaRunnerManager.runnerUDID, running != windowDevice {
+            wdaRunnerManager.stop()
+        }
         func readyURL() async -> String? {
             var seen = Set<String>()
-            let urls = [defaults.string(forKey: lastTouchURLKey), wdaBaseURL, wdaRunnerManager.announcedServerURL()]
+            let ownRunner = windowDevice == nil || wdaRunnerManager.runnerUDID == windowDevice
+                ? wdaRunnerManager.announcedServerURL() : nil
+            let urls = [defaults.string(forKey: lastTouchURLKey),
+                        windowDevice.flatMap { defaults.string(forKey: Self.deviceTouchURLKey($0)) },
+                        wdaBaseURL, ownRunner]
                 .compactMap { $0 }.filter { seen.insert($0).inserted }
             for url in urls where (try? await wdaClient.checkStatus(baseURL: url)) != nil { return url }
             return nil
@@ -802,12 +812,7 @@ final class AppModel: ObservableObject {
         if let url = await readyURL() { return url }
         progress(NSLocalizedString("Starting touch control on the iPhone…", comment: "Mirror connect status"))
         let report: @MainActor (String) -> Void = { message in progress(NSLocalizedString(message, comment: "WDA progress")) }
-        do {
-            try await wdaRunnerManager.launchIfNeeded(preferredUDID: defaults.string(forKey: lastTouchDeviceKey),
-                                                      progress: report)
-        } catch WebDriverAgentRunnerError.selectedIPhoneUnavailable {
-            try await wdaRunnerManager.launchIfNeeded(preferredUDID: nil, progress: report)
-        }
+        try await wdaRunnerManager.launchIfNeeded(preferredUDID: windowDevice, progress: report)
         for _ in 0..<45 {
             try Task.checkCancellation()
             if let url = await readyURL() { return url }
