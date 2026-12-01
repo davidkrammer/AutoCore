@@ -161,6 +161,7 @@ final class AppModel: ObservableObject {
     private var airPlayStateObserver: AnyCancellable?
     private var wdaStartupTask: Task<Void, Never>?
     private var wdaStartupID = UUID()
+    private var lastWDARunnerRelaunch: Date?
     private var wdaSessionCreationTask: Task<String, Error>?
     private var wdaSessionGeneration = UUID()
     private var wasAirPlayPlaying = false
@@ -1164,9 +1165,29 @@ final class AppModel: ObservableObject {
                 let delay = DeviceControlRetryPolicy.delaySeconds(afterFailure: failures)
                 controlPhase = .retrying
                 controlDetail = "\(conciseControlError(error)) · retrying in \(delay)s"
+                relaunchWDARunnerIfGone(failures: failures, error: error)
                 try? await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000_000)
             }
         }
+    }
+
+    /// The runner can end on its own after hours ("The connection was
+    /// invalidated") while mirroring stays up, and nothing else starts it
+    /// again. After a few failed checks in a row, launch it anew: at most
+    /// every two minutes, so an iPhone that is off Wi-Fi is not flooded.
+    private func relaunchWDARunnerIfGone(failures: Int, error: Error) {
+        guard driver == .webdriverAgent, failures >= 3, wdaStartupTask == nil,
+              !isUnlockError(error), isWDAUnreachable(error) else { return }
+        if let last = lastWDARunnerRelaunch, Date().timeIntervalSince(last) < 120 { return }
+        lastWDARunnerRelaunch = Date()
+        startWDARunnerIfNeeded()
+    }
+
+    private func isWDAUnreachable(_ error: Error) -> Bool {
+        let message = error.localizedDescription
+        return ["connection refused", "couldn’t connect", "could not connect", "timed out",
+                "network connection was lost"]
+            .contains { message.localizedCaseInsensitiveContains($0) }
     }
 
     private func selectedDevice(from devices: [PairedIPhone]) -> PairedIPhone? {
