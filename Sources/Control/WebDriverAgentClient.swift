@@ -357,6 +357,56 @@ struct WebDriverAgentClient {
         }
     }
 
+    /// A finger that follows `path` as drawn: down at the first sample, a
+    /// move to each next one in the time between them, and up at the last,
+    /// still moving, so a flick keeps its speed.
+    func drag(
+        path: TouchPath,
+        viewport: CGSize,
+        baseURL: String,
+        sessionID: String
+    ) async throws {
+        let base = try parsedBaseURL(baseURL)
+        let samples = path.cleaned().samples
+        guard let first = samples.first else { return }
+        func point(_ sample: TouchPath.Sample) -> (x: Int, y: Int) {
+            viewportPoint(for: NormalizedPoint(x: sample.x, y: sample.y), viewport: viewport)
+        }
+        let start = point(first)
+        var actions: [[String: Any]] = [
+            ["type": "pointerMove", "duration": 0, "x": start.x, "y": start.y, "origin": "viewport"],
+            ["type": "pointerDown", "button": 0],
+        ]
+        // Whole milliseconds, rounded on the running total so the path takes
+        // as long as drawn.
+        var playedMilliseconds = 0
+        for sample in samples.dropFirst() {
+            let target = Int((sample.t * 1_000).rounded())
+            let duration = max(target - playedMilliseconds, 1)
+            playedMilliseconds += duration
+            let next = point(sample)
+            actions.append(["type": "pointerMove", "duration": duration, "x": next.x, "y": next.y,
+                            "origin": "viewport"])
+        }
+        if samples.count == 1 { actions.append(["type": "pause", "duration": 60]) }
+        actions.append(["type": "pointerUp", "button": 0])
+        let body: [String: Any] = [
+            "actions": [[
+                "type": "pointer",
+                "id": "finger",
+                "parameters": ["pointerType": "touch"],
+                "actions": actions
+            ]]
+        ]
+        _ = try await requestJSON(
+            base: base,
+            method: "POST",
+            path: sessionID.isEmpty ? "wda/absolute-actions" : "session/\(sessionID)/actions",
+            body: body,
+            timeout: 12 + path.duration
+        )
+    }
+
     func typeText(_ text: String, baseURL: String, sessionID: String) async throws {
         guard !sessionID.isEmpty else { throw WebDriverAgentError.missingSession }
         let base = try parsedBaseURL(baseURL)

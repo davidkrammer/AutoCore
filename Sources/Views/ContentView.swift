@@ -36,9 +36,8 @@ struct ContentView: View {
         HStack(spacing: 0) {
             MirrorPane(receiver: model.receiver,
                        onTap: { point in sendManualGesture { try await model.manual(.tap(point)) } },
-                       onDrag: { start, end in
-                           sendManualGesture { try await model.manual(.drag(from: start, to: end, duration: 0.45)) }
-                       })
+                       onDrag: { path in sendManualGesture { try await model.manual(.path(path)) } },
+                       onQuickAction: { id in sendManualGesture { try await model.tools.performQuickAction(id) } })
                 .frame(width: phoneSize.width, height: phoneSize.height)
                 .frame(width: maximumPhoneWidth, height: Self.phoneHeight)
                 .background(.black)

@@ -14,6 +14,28 @@ struct ToolMode: Identifiable, Equatable {
     let remoteTint: String
 }
 
+/// A round button over the mirror, on the Mac and in the Remote's live
+/// picture, e.g. a ball throw. A click runs it; its options sit in a menu
+/// behind a long press (or a right click on the Mac).
+struct QuickAction: Identifiable, Equatable {
+    struct Option: Identifiable, Equatable {
+        let id: String
+        let title: String
+        /// Options with the same section are shown together, one checked.
+        let section: String
+        let checked: Bool
+    }
+
+    let id: String
+    /// Shown in the menu and read by VoiceOver.
+    let title: String
+    let symbol: String
+    let tint: Color
+    /// The tint's name for the Remote, as for `ToolMode.remoteTint`.
+    let remoteTint: String
+    var options: [Option] = []
+}
+
 /// What an app built on AutoCore adds to every window: its tabs and their
 /// panels, its automations and their Remote pages, and how it knows the
 /// account signed in on the iPhone.
@@ -102,6 +124,21 @@ protocol WindowTools: AnyObject {
     func remotePanel(for mode: String, builder: RemotePanelBuilder) -> RemotePanel
     /// The app's part of the Remote's iPhone page, above the iPhone list.
     func remoteSetup(builder: RemotePanelBuilder) -> [RemoteBlock]
+
+    // MARK: Quick actions
+
+    /// Buttons over the mirror while touch control is free (`QuickAction`).
+    var quickActions: [QuickAction] { get }
+    /// A quick action's button was clicked; it touches the iPhone.
+    func performQuickAction(_ id: String) async throws
+    /// One of a quick action's options was chosen.
+    func chooseQuickOption(_ option: String, of action: String)
+}
+
+extension WindowTools {
+    var quickActions: [QuickAction] { [] }
+    func performQuickAction(_ id: String) async throws {}
+    func chooseQuickOption(_ option: String, of action: String) {}
 }
 
 extension AppModel {

@@ -28,6 +28,8 @@ struct TouchFeedback: Equatable, Identifiable {
     let id = UUID()
     let start: NormalizedPoint
     let end: NormalizedPoint?
+    /// The way a drawn path went, start to end; empty for taps and straight swipes.
+    var path: [NormalizedPoint] = []
     let date = Date()
 }
 
@@ -487,6 +489,38 @@ final class AppModel: ObservableObject {
         try await executeDrag(from: swipe.start, to: swipe.end, duration: swipe.duration,
                               releaseHold: swipe.releaseHold)
         lastGesture = TouchFeedback(start: swipe.start, end: swipe.end)
+    }
+
+    /// A finger that follows `path` as drawn, with its speed (a throw, a
+    /// circle, a slow drag). From an automation, the whole path moves by a
+    /// few points and runs a little faster or slower; `exact` for paths
+    /// made by hand.
+    func drag(path: TouchPath, exact: Bool = false) async throws {
+        var path = path.cleaned()
+        guard let first = path.samples.first, let last = path.samples.last else { return }
+        if !exact {
+            var random = SystemRandomNumberGenerator()
+            let shift = HumanTouch.offset(limit: HumanTouch.maxOffset, using: &random)
+            let size = wdaViewport.flatMap { $0.width > 0 && $0.height > 0 ? $0 : nil } ?? HumanTouch.fallbackScreen
+            path = path.adjusted(dx: shift.dx / size.width, dy: shift.dy / size.height,
+                                 pace: Double.random(in: 0.95...1.05, using: &random))
+            try await Task.sleep(nanoseconds: UInt64(HumanTouch.reaction(using: &random) * 1_000_000_000))
+        }
+        guard receiver.state == .playing, driver != .preview, controlPhase == .ready else {
+            throw NSError(domain: AppBrand.current.name, code: 2,
+                          userInfo: [NSLocalizedDescriptionKey: "AirPlay or iPhone touch control disconnected"])
+        }
+        switch driver {
+        case .preview:
+            try await Task.sleep(nanoseconds: UInt64(min(max(path.duration, 0.1), 10) * 1_000_000_000))
+        case .webdriverAgent:
+            let viewport = try await prepareWDAConnection(checkServer: false)
+            try await wdaClient.drag(path: path, viewport: viewport, baseURL: wdaBaseURL, sessionID: wdaSessionID)
+            markWDAReady(viewport: viewport)
+        }
+        lastGesture = TouchFeedback(start: NormalizedPoint(x: first.x, y: first.y),
+                                    end: NormalizedPoint(x: last.x, y: last.y),
+                                    path: path.samples.map { NormalizedPoint(x: $0.x, y: $0.y) })
     }
 
 

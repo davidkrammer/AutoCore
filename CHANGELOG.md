@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Drags on the mirror and in the Remote's live picture play on the iPhone
+  as drawn: the whole path with its speed, curves and circles, instead of a
+  straight line at a fixed speed. Recordings keep them too.
+- Apps can put round quick-action buttons over the mirror and the Remote's
+  live picture (`WindowTools.quickActions`), with options on a long press.
+
 ## 1.0.1 (2026-11-09)
 
 - Record & Play: the list of recordings no longer gets cut off in some

@@ -1,10 +1,11 @@
 import SwiftUI
 
-/// The mirrored iPhone, live. A tap here is a tap there; a swipe is a swipe.
+/// The mirrored iPhone, live. A tap here is a tap there; a drag plays on
+/// the iPhone as drawn, with its speed and curves.
 struct LiveView: View {
     @EnvironmentObject private var client: RemoteClient
-    @State private var dragLine: (CGPoint, CGPoint)?
-    @State private var touchStart: Date?
+    @State private var dragLine: [CGPoint] = []
+    @State private var pathRecorder = TouchPathRecorder()
     @State private var ripple: Ripple?
     @State private var typing = false
     @State private var typed = ""
@@ -31,12 +32,15 @@ struct LiveView: View {
                         .overlay(RoundedRectangle(cornerRadius: 30, style: .continuous).strokeBorder(Palette.hairline))
                         .position(x: rect.midX, y: rect.midY)
                         .accessibilityLabel(Text("Mirrored iPhone screen"))
-                    if let dragLine {
-                        Path { path in
-                            path.move(to: dragLine.0)
-                            path.addLine(to: dragLine.1)
-                        }
-                        .stroke(Palette.accent, style: StrokeStyle(lineWidth: 3, lineCap: .round, dash: [6, 5]))
+                    if dragLine.count > 1 {
+                        Path { path in path.addLines(dragLine) }
+                            .stroke(Palette.accent.opacity(0.9),
+                                    style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round))
+                            .allowsHitTesting(false)
+                    }
+                    if let window, window.controlReady, !window.busy, let quick = window.quick, !quick.isEmpty {
+                        QuickButtons(actions: quick)
+                            .position(x: rect.maxX - 34, y: rect.minY + rect.height * 0.70)
                     }
                     if let ripple {
                         Circle()
@@ -165,21 +169,21 @@ struct LiveView: View {
     private func gesture(in rect: CGRect) -> some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .local)
             .onChanged { value in
-                if touchStart == nil { touchStart = Date() }
                 guard rect.contains(value.startLocation) else { return }
-                if Self.distance(value.startLocation, value.location) >= 12 {
-                    dragLine = (value.startLocation, value.location)
+                let point = Self.normalized(value.location, in: rect)
+                pathRecorder.add(x: point.x, y: point.y, at: value.time)
+                if Self.distance(value.startLocation, value.location) >= 12 || !dragLine.isEmpty {
+                    dragLine.append(value.location)
                 }
             }
             .onEnded { value in
-                let began = touchStart ?? Date()
                 defer {
-                    dragLine = nil
-                    touchStart = nil
+                    dragLine = []
+                    pathRecorder.reset()
                 }
                 guard client.frame != nil, rect.contains(value.startLocation) else { return }
                 let start = Self.normalized(value.startLocation, in: rect)
-                if Self.distance(value.startLocation, value.location) < 12 {
+                if dragLine.isEmpty, Self.distance(value.startLocation, value.location) < 12 {
                     Haptics.tap()
                     withAnimation(.easeOut(duration: 0.35)) { ripple = Ripple(point: value.startLocation) }
                     Task {
@@ -189,9 +193,10 @@ struct LiveView: View {
                     client.tap(start)
                 } else {
                     let end = Self.normalized(value.location, in: rect)
-                    // As fast as the finger moved, so a flick stays a flick.
+                    pathRecorder.add(x: end.x, y: end.y, at: value.time)
+                    // As drawn and as fast, so a flick stays a flick.
                     Haptics.tap()
-                    client.drag(from: start, to: end, duration: min(1.5, max(0.15, Date().timeIntervalSince(began))))
+                    client.drag(path: pathRecorder.path)
                 }
             }
     }
@@ -214,4 +219,51 @@ struct LiveView: View {
     }
 
     static func distance(_ a: CGPoint, _ b: CGPoint) -> CGFloat { hypot(a.x - b.x, a.y - b.y) }
+}
+
+/// The Mac app's round buttons over the picture, e.g. a throw: a tap runs
+/// one, a long press shows its options.
+private struct QuickButtons: View {
+    @EnvironmentObject private var client: RemoteClient
+    let actions: [RemoteQuickAction]
+
+    var body: some View {
+        VStack(spacing: 12) {
+            ForEach(actions) { action in
+                Menu {
+                    let sections = action.options.reduce(into: [String]()) {
+                        if !$0.contains($1.section) { $0.append($1.section) }
+                    }
+                    ForEach(sections, id: \.self) { section in
+                        Section(section) {
+                            ForEach(action.options.filter { $0.section == section }) { option in
+                                Button {
+                                    Haptics.select()
+                                    client.quick(action.id, option: option.id)
+                                } label: {
+                                    if option.checked {
+                                        Label(option.title, systemImage: "checkmark")
+                                    } else {
+                                        Text(option.title)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: action.symbol)
+                        .font(.system(size: 21, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 54, height: 54)
+                        .background(Palette.tint(action.tint ?? "accent").gradient, in: Circle())
+                        .overlay(Circle().strokeBorder(.white.opacity(0.35), lineWidth: 1))
+                        .shadow(color: .black.opacity(0.4), radius: 10, y: 4)
+                } primaryAction: {
+                    Haptics.tap()
+                    client.quick(action.id)
+                }
+                .accessibilityLabel(Text(action.title))
+            }
+        }
+    }
 }

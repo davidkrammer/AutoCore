@@ -458,6 +458,18 @@ final class RemoteClient: ObservableObject {
                    toX: Double(end.x), toY: Double(end.y), duration: duration))
     }
 
+    /// A drag as the finger drew it.
+    func drag(path: TouchPath) {
+        guard let window = selectedWindow, path.samples.count > 1 else { return }
+        send(.path(window: window, path: path))
+    }
+
+    /// A quick action's button, or one of its options.
+    func quick(_ id: String, option: String? = nil) {
+        guard let window = selectedWindow else { return }
+        send(.quick(window: window, id: id, option: option))
+    }
+
     func type(_ text: String) {
         guard let window = selectedWindow, !text.isEmpty else { return }
         send(.type(window: window, text: text))

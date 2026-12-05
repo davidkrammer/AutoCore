@@ -2,13 +2,15 @@ import SwiftUI
 
 /// The mirrored iPhone, edge to edge, with the connection state laid over it
 /// instead of in a separate screen. Clicks and drags control the iPhone while
-/// no automation runs.
+/// no automation runs; a drag plays back as drawn, with its speed.
 struct MirrorPane: View {
     @EnvironmentObject private var model: AppModel
     @ObservedObject var receiver: DirectAirPlayReceiver
     let onTap: (NormalizedPoint) -> Void
-    let onDrag: (NormalizedPoint, NormalizedPoint) -> Void
-    @State private var pendingDrag: (start: NormalizedPoint, end: NormalizedPoint)?
+    let onDrag: (TouchPath) -> Void
+    let onQuickAction: (String) -> Void
+    @State private var pendingDrag: [NormalizedPoint] = []
+    @State private var pathRecorder = TouchPathRecorder()
     @StateObject private var keyboard = PhoneKeyboard()
     @Environment(\.controlActiveState) private var activeState
 
@@ -32,12 +34,13 @@ struct MirrorPane: View {
                             .accessibilityLabel(Text("Mirrored iPhone screen"))
                     }
                     TouchFeedbackLayer(feedback: model.lastGesture, videoRect: videoRect)
-                    if let pendingDrag {
+                    if pendingDrag.count > 1 {
                         Path { path in
-                            path.move(to: Self.canvasPoint(pendingDrag.start, in: videoRect))
-                            path.addLine(to: Self.canvasPoint(pendingDrag.end, in: videoRect))
+                            path.addLines(pendingDrag.map { Self.canvasPoint($0, in: videoRect) })
                         }
-                        .stroke(Palette.accent, style: StrokeStyle(lineWidth: 3, lineCap: .round, dash: [6, 5]))
+                        .stroke(Palette.accent.opacity(0.9),
+                                style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+                        .allowsHitTesting(false)
                     }
                     // What a run of the app sees, e.g. the screen it recognised.
                     model.tools.mirrorOverlay()
@@ -47,6 +50,13 @@ struct MirrorPane: View {
                         PhoneKeyboardChip(keyboard: keyboard)
                             .frame(maxWidth: .infinity)
                             .padding(.top, videoRect.minY + 5)
+                    }
+                    if canTouch, !model.tools.quickActions.isEmpty {
+                        QuickActionButtons(actions: model.tools.quickActions, onTap: onQuickAction) { option, action in
+                            model.tools.chooseQuickOption(option, of: action)
+                            model.objectWillChange.send()
+                        }
+                        .position(x: videoRect.maxX - 30, y: videoRect.minY + videoRect.height * 0.70)
                     }
                     if !model.isControlReady || model.receiver.state != .playing {
                         TouchBanner()
@@ -62,6 +72,11 @@ struct MirrorPane: View {
             .gesture(manualGesture(in: videoRect))
         }
         .task { await showDemoKeyboard() }
+    }
+
+    /// Touch control is free for clicks, drags and quick actions.
+    private var canTouch: Bool {
+        receiver.hasFrame && receiver.state == .playing && model.isControlReady && !model.isBusy
     }
 
     /// Clicking the mirror gives it the Mac keyboard, unless a run owns the iPhone.
@@ -89,24 +104,31 @@ struct MirrorPane: View {
     private func manualGesture(in videoRect: CGRect) -> some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .local)
             .onChanged { value in
-                guard receiver.hasFrame, videoRect.contains(value.startLocation),
-                      Self.distance(value.startLocation, value.location) >= Self.dragThreshold(videoRect) else {
-                    pendingDrag = nil
+                guard receiver.hasFrame, videoRect.contains(value.startLocation) else {
+                    pendingDrag = []
                     return
                 }
-                pendingDrag = (Self.normalized(value.startLocation, in: videoRect),
-                               Self.normalized(value.location, in: videoRect))
+                let point = Self.normalized(value.location, in: videoRect)
+                pathRecorder.add(x: point.x, y: point.y, at: value.time)
+                if Self.distance(value.startLocation, value.location) >= Self.dragThreshold(videoRect) || pendingDrag.count > 1 {
+                    pendingDrag = pathRecorder.samples.map { NormalizedPoint(x: $0.x, y: $0.y) }
+                }
             }
             .onEnded { value in
-                defer { pendingDrag = nil }
+                defer {
+                    pendingDrag = []
+                    pathRecorder.reset()
+                }
                 guard receiver.hasFrame, videoRect.contains(value.startLocation) else { return }
                 keyboard.focus()
                 let start = Self.normalized(value.startLocation, in: videoRect)
                 let end = Self.normalized(value.location, in: videoRect)
-                if Self.distance(value.startLocation, value.location) < Self.dragThreshold(videoRect) {
+                pathRecorder.add(x: end.x, y: end.y, at: value.time)
+                if pendingDrag.count < 2,
+                   Self.distance(value.startLocation, value.location) < Self.dragThreshold(videoRect) {
                     onTap(start)
                 } else {
-                    onDrag(start, end)
+                    onDrag(pathRecorder.path)
                 }
             }
     }
@@ -160,8 +182,12 @@ private struct TouchFeedbackLayer: View {
                 if let endPoint = feedback.end {
                     let end = MirrorPane.canvasPoint(endPoint, in: videoRect)
                     Path { path in
-                        path.move(to: start)
-                        path.addLine(to: end)
+                        if feedback.path.count > 1 {
+                            path.addLines(feedback.path.map { MirrorPane.canvasPoint($0, in: videoRect) })
+                        } else {
+                            path.move(to: start)
+                            path.addLine(to: end)
+                        }
                     }
                     .stroke(Palette.accent.opacity(animate ? 0 : 0.85),
                             style: StrokeStyle(lineWidth: 4, lineCap: .round))
@@ -192,6 +218,57 @@ private struct TouchFeedbackLayer: View {
     private func run() {
         animate = false
         withAnimation(.easeOut(duration: 0.75)) { animate = true }
+    }
+}
+
+/// The app's round buttons over the mirror (`WindowTools.quickActions`):
+/// a click runs one, a right click or long press shows its options.
+private struct QuickActionButtons: View {
+    let actions: [QuickAction]
+    let onTap: (String) -> Void
+    let onOption: (String, String) -> Void
+
+    var body: some View {
+        VStack(spacing: 10) {
+            ForEach(actions) { action in
+                Menu {
+                    let sections = action.options.reduce(into: [String]()) {
+                        if !$0.contains($1.section) { $0.append($1.section) }
+                    }
+                    ForEach(sections, id: \.self) { section in
+                        Section(section) {
+                            ForEach(action.options.filter { $0.section == section }) { option in
+                                Button {
+                                    onOption(option.id, action.id)
+                                } label: {
+                                    if option.checked {
+                                        Label(option.title, systemImage: "checkmark")
+                                    } else {
+                                        Text(option.title)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: action.symbol)
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 46, height: 46)
+                        .background(action.tint.gradient, in: Circle())
+                        .overlay(Circle().strokeBorder(.white.opacity(0.35), lineWidth: 1))
+                        .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+                } primaryAction: {
+                    onTap(action.id)
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help(action.title)
+                .accessibilityLabel(Text(action.title))
+            }
+        }
     }
 }
 

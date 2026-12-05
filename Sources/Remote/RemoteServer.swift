@@ -456,6 +456,15 @@ final class RemoteServer: ObservableObject {
                 try await model.manual(.drag(from: NormalizedPoint(x: fromX, y: fromY), to: NormalizedPoint(x: toX, y: toY),
                                              duration: min(max(duration, 0.1), 2)))
             }
+        case let .path(window, path):
+            manual(window, session: session) { model in try await model.manual(.path(path.cleaned())) }
+        case let .quick(window, id, option):
+            if let option {
+                model(window)?.tools.chooseQuickOption(option, of: id)
+                push(session, force: true)
+            } else {
+                manual(window, session: session) { model in try await model.tools.performQuickAction(id) }
+            }
         case let .type(window, text):
             manual(window, session: session) { model in try await model.manual(.type(String(text.prefix(200)))) }
         case let .set(window, key, value):

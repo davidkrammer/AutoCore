@@ -49,6 +49,12 @@ final class RemotePanelBuilder {
             modes: model.tools.modes.map {
                 RemoteOption(id: $0.id, title: NSLocalizedString($0.title, comment: "Tab"), symbol: $0.symbol,
                              tint: $0.remoteTint)
+            },
+            quick: model.tools.quickActions.map { action in
+                RemoteQuickAction(id: action.id, title: action.title, symbol: action.symbol, tint: action.remoteTint,
+                                  options: action.options.map {
+                                      .init(id: $0.id, title: $0.title, section: $0.section, checked: $0.checked)
+                                  })
             })
     }
 

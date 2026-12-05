@@ -8,6 +8,8 @@ struct RecordedStep: Codable, Equatable, Identifiable {
     enum Action: Codable, Equatable {
         case tap(NormalizedPoint)
         case drag(from: NormalizedPoint, to: NormalizedPoint, duration: Double)
+        /// A drag played as drawn, with its speed and curves.
+        case path(TouchPath)
         /// Text, including keys like Return (U+000D) and Delete (U+007F).
         case type(String)
         case openApp(String)
@@ -337,6 +339,8 @@ extension AppModel: StepPerformer {
             try await tap(point, exact: exact)
         case let .drag(from, to, duration):
             try await drag(from: from, to: to, duration: duration, exact: exact)
+        case let .path(path):
+            try await drag(path: path, exact: exact)
         case let .type(text):
             try await typeText(text)
         case let .openApp(bundleIdentifier):
@@ -359,7 +363,7 @@ extension RecordedStep.Action {
     var title: String {
         switch self {
         case .tap: return NSLocalizedString("Tap", comment: "Recorded step")
-        case .drag: return NSLocalizedString("Swipe", comment: "Recorded step")
+        case .drag, .path: return NSLocalizedString("Swipe", comment: "Recorded step")
         case let .type(text): return String(format: NSLocalizedString("Type “%@”", comment: "Recorded step"), PhoneKeys.display(text))
         case let .openApp(id): return String(format: NSLocalizedString("Open %@", comment: "Recorded step"), id)
         case .home: return NSLocalizedString("Home Screen", comment: "Recorded step")

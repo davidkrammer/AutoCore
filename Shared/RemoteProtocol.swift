@@ -57,6 +57,24 @@ struct RemoteWindow: Codable, Equatable, Identifiable {
     /// One line about what runs, e.g. "Opening App Store…".
     var activity: String?
     var modes: [RemoteOption]
+    /// Round buttons over the live picture, e.g. a throw.
+    var quick: [RemoteQuickAction]?
+}
+
+/// A button over the live picture; its options open on a long press.
+struct RemoteQuickAction: Codable, Equatable, Identifiable {
+    struct Option: Codable, Equatable, Identifiable {
+        var id: String
+        var title: String
+        var section: String
+        var checked: Bool
+    }
+
+    var id: String
+    var title: String
+    var symbol: String
+    var tint: String?
+    var options: [Option]
 }
 
 /// A panel as a list of blocks, drawn natively by the Remote.
@@ -225,6 +243,10 @@ enum RemoteCommand: Codable, Equatable {
     case frameReceived
     case tap(window: UUID, x: Double, y: Double)
     case drag(window: UUID, fromX: Double, fromY: Double, toX: Double, toY: Double, duration: Double)
+    /// A drag as the finger drew it, with its speed and curves.
+    case path(window: UUID, path: TouchPath)
+    /// A quick action's button (`option` nil) or one of its options.
+    case quick(window: UUID, id: String, option: String?)
     case type(window: UUID, text: String)
     case set(window: UUID, key: String, value: RemoteValue)
     case action(window: UUID, id: String)
