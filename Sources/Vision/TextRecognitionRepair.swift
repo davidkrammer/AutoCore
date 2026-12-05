@@ -40,6 +40,15 @@ final class TextRecognitionRepair: ObservableObject {
     func refresh() {
         guard !isRebuilding else { return }
         filesMissing = VisionTextRecognizer.modelFilesMissing()
+        guard VisionTextRecognizer.modelPurged(), VisionTextRecognizer.hasModelBackup else { return }
+        // Put the saved model back right away instead of rebuilding it later.
+        Task.detached(priority: .utility) {
+            let restored = VisionTextRecognizer.shared.restoreMissingModel()
+            await MainActor.run {
+                if restored { NSLog("Text recognition model restored from the backup") }
+                self.filesMissing = VisionTextRecognizer.modelFilesMissing()
+            }
+        }
     }
 
     func rebuild() {

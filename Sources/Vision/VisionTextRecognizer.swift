@@ -50,6 +50,11 @@ final class VisionTextRecognizer: @unchecked Sendable {
     private var restarts = 0
     private var hasConnected = false
     private var serviceUnavailable = false
+    /// When the model was last put back from the backup.
+    private var lastRestore = Date.distantPast
+    private var lastBackupCheck = Date.distantPast
+    private var backingUp = false
+    private let backupQueue = DispatchQueue(label: "autocore.vision.backup", qos: .utility)
 
     /// How often the helper was replaced; the run log reports changes.
     var restartCount: Int {
@@ -89,6 +94,7 @@ final class VisionTextRecognizer: @unchecked Sendable {
                 lock.lock()
                 hasConnected = true
                 lock.unlock()
+                backUpModelIfNeeded()
                 return lines
             } catch Failure.recognition(let message) {
                 throw Self.error(message)
@@ -97,6 +103,8 @@ final class VisionTextRecognizer: @unchecked Sendable {
                 // The broken helper must be gone before the retry, or launchd
                 // routes the next request to the same process.
                 replace(connection, terminate: true)
+                // Put the saved model back: seconds instead of a rebuild.
+                restoreAfterModelFailure()
             } catch Failure.timeout {
                 lastError = Self.error("Text recognition did not answer in time")
                 replace(connection, terminate: true)
@@ -153,6 +161,20 @@ final class VisionTextRecognizer: @unchecked Sendable {
         serviceUnavailable = false
         lock.unlock()
         if let running { replace(running, terminate: true) }
+        // The saved model first; a full rebuild only if it does not read.
+        if Self.restoreModelBackup() {
+            if let lines = try? recognize(try Self.sampleFrame(), languages: ["de-DE", "en-US"],
+                                          minimumTextHeight: 0, minimumConfidence: 0.3),
+               lines.contains(where: { $0.normalized.contains(Self.sampleWord) }) {
+                return
+            }
+            lock.lock()
+            let failed = connection
+            connection = nil
+            lock.unlock()
+            if let failed { replace(failed, terminate: true) }
+            try? FileManager.default.removeItem(at: Self.modelBackupURL)
+        }
         try? FileManager.default.removeItem(at: Self.modelCacheURL)
         let lines = try recognize(try Self.sampleFrame(), languages: ["de-DE", "en-US"],
                                   minimumTextHeight: 0, minimumConfidence: 0.3)
@@ -264,6 +286,150 @@ final class VisionTextRecognizer: @unchecked Sendable {
                 confidence: candidate.confidence
             )
         }
+    }
+}
+
+// MARK: - Backup of the model files
+
+extension VisionTextRecognizer {
+    /// A copy of the helper's compiled model in Application Support, which
+    /// macOS never clears to free space. Putting it back takes a second;
+    /// rebuilding takes one to two minutes and pauses a run.
+    static var modelBackupURL: URL {
+        AppData.file("VisionModelBackup").appendingPathComponent("com.apple.e5rt.e5bundlecache", isDirectory: true)
+    }
+
+    /// The finished model bundles in a cache folder, as relative paths. Nil
+    /// while one is missing its files or still being written.
+    static func modelBundles(in folder: URL) -> Set<String>? {
+        guard let items = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey])
+        else { return nil }
+        var bundles: Set<String> = []
+        var files: [String] = []
+        for case let url as URL in items {
+            let path = url.standardizedFileURL.path
+            if url.pathExtension == "bundle" {
+                if url.lastPathComponent.contains(".tmp.") { return nil }
+                bundles.insert(path)
+            } else if (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+                files.append(path)
+            }
+        }
+        guard !bundles.isEmpty, bundles.allSatisfy({ bundle in files.contains { $0.hasPrefix(bundle + "/") } }) else {
+            return nil
+        }
+        let root = folder.standardizedFileURL.path + "/"
+        return Set(bundles.map { String($0.dropFirst(root.count)) })
+    }
+
+    static var hasModelBackup: Bool { modelBundles(in: modelBackupURL) != nil }
+
+    /// A finished model bundle lost its files. Bundles the helper is still
+    /// writing (".tmp.") do not count, so a rebuild is never cut short.
+    static func modelPurged(in cache: URL = modelCacheURL) -> Bool {
+        guard let items = FileManager.default.enumerator(at: cache, includingPropertiesForKeys: [.isRegularFileKey])
+        else { return false }
+        var bundles: [String] = []
+        var files: [String] = []
+        for case let url as URL in items {
+            if url.pathExtension == "bundle" {
+                if !url.lastPathComponent.contains(".tmp.") { bundles.append(url.path + "/") }
+            } else if (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+                files.append(url.path)
+            }
+        }
+        return bundles.contains { bundle in !files.contains { $0.hasPrefix(bundle) } }
+    }
+
+    /// Replaces the helper's cache with the backup. Stop the helper first.
+    @discardableResult
+    static func restoreModelBackup() -> Bool {
+        guard hasModelBackup else { return false }
+        let manager = FileManager.default
+        do {
+            try? manager.removeItem(at: modelCacheURL)
+            try manager.createDirectory(at: modelCacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try manager.copyItem(at: modelBackupURL, to: modelCacheURL)
+            return true
+        } catch {
+            NSLog("Restoring the text recognition model failed: %@", error.localizedDescription)
+            return false
+        }
+    }
+
+    /// Saves the helper's model when it reads fine and differs from the
+    /// backup. Checks at most every ten minutes, off the caller's thread.
+    func backUpModelIfNeeded() {
+        lock.lock()
+        guard !backingUp, Date().timeIntervalSince(lastBackupCheck) > 600 else {
+            lock.unlock()
+            return
+        }
+        backingUp = true
+        lastBackupCheck = Date()
+        lock.unlock()
+        backupQueue.async { [self] in
+            defer {
+                lock.lock()
+                backingUp = false
+                lock.unlock()
+            }
+            guard let current = Self.modelBundles(in: Self.modelCacheURL),
+                  current != Self.modelBundles(in: Self.modelBackupURL) else { return }
+            let manager = FileManager.default
+            let backup = Self.modelBackupURL
+            let staging = backup.deletingLastPathComponent().appendingPathComponent("incoming", isDirectory: true)
+            do {
+                try? manager.removeItem(at: staging)
+                try manager.createDirectory(at: backup.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try manager.copyItem(at: Self.modelCacheURL, to: staging)
+                // macOS may have cleared the cache while it was copied.
+                guard Self.modelBundles(in: staging) == current else {
+                    try? manager.removeItem(at: staging)
+                    return
+                }
+                try? manager.removeItem(at: backup)
+                try manager.moveItem(at: staging, to: backup)
+            } catch {
+                try? manager.removeItem(at: staging)
+                NSLog("Saving the text recognition model failed: %@", error.localizedDescription)
+            }
+        }
+    }
+
+    /// After the helper reported missing model files. A backup that broke
+    /// again right after being put back is deleted, so the helper rebuilds.
+    fileprivate func restoreAfterModelFailure() {
+        lock.lock()
+        let recent = Date().timeIntervalSince(lastRestore) < 300
+        lock.unlock()
+        if recent {
+            try? FileManager.default.removeItem(at: Self.modelBackupURL)
+            return
+        }
+        if Self.restoreModelBackup() {
+            lock.lock()
+            lastRestore = Date()
+            lock.unlock()
+        }
+    }
+
+    /// macOS cleared the model while nothing read: stop the helper and put
+    /// the backup back before a run needs it.
+    func restoreMissingModel() -> Bool {
+        guard Self.hasModelBackup, Self.modelPurged() else { return false }
+        lock.lock()
+        let running = connection
+        connection = nil
+        lock.unlock()
+        if let running { replace(running, terminate: true) }
+        let restored = Self.restoreModelBackup()
+        if restored {
+            lock.lock()
+            lastRestore = Date()
+            lock.unlock()
+        }
+        return restored
     }
 }
 
