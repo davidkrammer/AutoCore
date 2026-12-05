@@ -2,9 +2,10 @@ import SwiftUI
 
 /// The Mac app's dark look.
 enum Palette {
-    static let canvas = Color(red: 0.055, green: 0.059, blue: 0.071)
-    static let surface = Color.white.opacity(0.055)
-    static let hairline = Color.white.opacity(0.08)
+    static let canvas = Color(red: 0.035, green: 0.039, blue: 0.047)
+    static let surface = Color.white.opacity(0.06)
+    static let surfaceRaised = Color.white.opacity(0.09)
+    static let hairline = Color.white.opacity(0.07)
     static let accent = Color(red: 0.20, green: 0.78, blue: 0.76)
     static let accentDeep = Color(red: 0.14, green: 0.56, blue: 0.86)
     static let indigo = Color(red: 0.49, green: 0.56, blue: 1.00)
@@ -14,8 +15,8 @@ enum Palette {
     static let warning = Color(red: 1.00, green: 0.73, blue: 0.27)
     static let danger = Color(red: 1.00, green: 0.40, blue: 0.40)
 
-    static let primaryGradient = LinearGradient(colors: [Color(red: 0.16, green: 0.72, blue: 0.70),
-                                                         Color(red: 0.13, green: 0.58, blue: 0.74)],
+    static let primaryGradient = LinearGradient(colors: [Color(red: 0.18, green: 0.78, blue: 0.74),
+                                                         Color(red: 0.12, green: 0.56, blue: 0.80)],
                                                 startPoint: .topLeading, endPoint: .bottomTrailing)
 
     /// The Mac names its colours; anything else is "#RRGGBB".
@@ -48,21 +49,26 @@ enum Palette {
 
 struct Card: ViewModifier {
     var tint: Color?
-    var padding: CGFloat = 14
+    var padding: CGFloat = 16
 
     func body(content: Content) -> some View {
         content
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background((tint ?? .white).opacity(tint == nil ? 0.055 : 0.10),
-                        in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder((tint ?? .white).opacity(tint == nil ? 0.08 : 0.25)))
+            .background {
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .fill(tint.map { AnyShapeStyle($0.opacity(0.13)) } ?? AnyShapeStyle(Palette.surface))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 24, style: .continuous)
+                            .strokeBorder(LinearGradient(colors: [(tint ?? .white).opacity(tint == nil ? 0.10 : 0.30), .clear],
+                                                         startPoint: .top, endPoint: .bottom), lineWidth: 1)
+                    }
+            }
     }
 }
 
 extension View {
-    func card(tint: Color? = nil, padding: CGFloat = 14) -> some View {
+    func card(tint: Color? = nil, padding: CGFloat = 16) -> some View {
         modifier(Card(tint: tint, padding: padding))
     }
 
@@ -78,9 +84,7 @@ struct SectionTitle: View {
 
     var body: some View {
         Text(text)
-            .font(.caption.weight(.bold))
-            .textCase(.uppercase)
-            .tracking(0.6)
+            .font(.footnote.weight(.semibold))
             .foregroundStyle(color)
     }
 }
@@ -88,15 +92,20 @@ struct SectionTitle: View {
 struct StatusDot: View {
     let color: Color
     var pulsing = false
-    @State private var dim = false
+    var size: CGFloat = 8
 
     var body: some View {
         Circle()
             .fill(color)
-            .frame(width: 8, height: 8)
-            .opacity(pulsing && dim ? 0.35 : 1)
-            .animation(pulsing ? .easeInOut(duration: 0.8).repeatForever(autoreverses: true) : .default, value: dim)
-            .onAppear { dim = true }
+            .frame(width: size, height: size)
+            .background {
+                if pulsing {
+                    Circle().fill(color.opacity(0.5)).frame(width: size, height: size)
+                        .phaseAnimator([false, true]) { view, on in
+                            view.scaleEffect(on ? 2.4 : 1).opacity(on ? 0 : 0.8)
+                        } animation: { _ in .easeOut(duration: 1.4) }
+                }
+            }
     }
 }
 
@@ -112,11 +121,16 @@ struct AccountBadge: View {
         return Color(hue: hues[sum % hues.count], saturation: 0.50, brightness: 0.78)
     }
 
+    /// "@david" shows "D".
+    private var initial: String? {
+        name?.first { $0.isLetter || $0.isNumber }.map { String($0).uppercased() }
+    }
+
     var body: some View {
         ZStack {
             Circle().fill(color.gradient)
-            if let name, let first = name.first {
-                Text(String(first).uppercased())
+            if let initial {
+                Text(initial)
                     .font(.system(size: size * 0.46, weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
             } else {
@@ -129,8 +143,39 @@ struct AccountBadge: View {
     }
 }
 
+/// A tinted square behind a symbol, like Settings rows.
+struct SymbolTile: View {
+    let symbol: String
+    var tint: Color = Palette.accent
+    var size: CGFloat = 34
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: size * 0.46, weight: .semibold))
+            .foregroundStyle(tint)
+            .frame(width: size, height: size)
+            .background(tint.opacity(0.16), in: RoundedRectangle(cornerRadius: size * 0.3, style: .continuous))
+    }
+}
+
+/// Text that shows two lines and the rest on a tap.
+struct ShortText: View {
+    let text: String
+    var lines = 2
+    @State private var expanded = false
+
+    var body: some View {
+        Text(text)
+            .lineLimit(expanded ? nil : lines)
+            .fixedSize(horizontal: false, vertical: true)
+            .contentShape(Rectangle())
+            .onTapGesture { withAnimation(.snappy) { expanded.toggle() } }
+    }
+}
+
 enum Haptics {
     static func tap() { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+    static func select() { UISelectionFeedbackGenerator().selectionChanged() }
     static func success() { UINotificationFeedbackGenerator().notificationOccurred(.success) }
     static func warning() { UINotificationFeedbackGenerator().notificationOccurred(.warning) }
 }

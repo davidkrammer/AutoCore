@@ -3,10 +3,10 @@ import SwiftUI
 /// Draws a panel the Mac described: the same numbers, settings and buttons.
 struct PanelView: View {
     let panel: RemotePanel
-    @EnvironmentObject private var client: RemoteClient
+    var showsSubtitle = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             header
             ForEach(panel.blocks) { block in
                 BlockView(block: block)
@@ -15,30 +15,35 @@ struct PanelView: View {
     }
 
     private var header: some View {
-        HStack(alignment: .lastTextBaseline) {
+        HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(panel.title)
-                    .font(.system(size: 28, weight: .bold, design: .rounded))
-                if let subtitle = panel.subtitle {
+                    .font(.system(size: 26, weight: .bold, design: .rounded))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                if showsSubtitle, let subtitle = panel.subtitle {
                     Text(subtitle)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             }
             Spacer()
             if let counter = panel.counter {
-                VStack(alignment: .trailing, spacing: 0) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Text(counter.value)
-                        .font(.system(size: 26, weight: .semibold, design: .rounded))
+                        .font(.system(size: 20, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .contentTransition(.numericText())
                     Text(counter.title)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             }
         }
         .padding(.horizontal, 4)
+        .padding(.top, 4)
     }
 }
 
@@ -64,28 +69,31 @@ struct StatsView: View {
     let stats: [RemoteStat]
 
     var body: some View {
-        HStack(spacing: 0) {
-            ForEach(Array(stats.enumerated()), id: \.offset) { index, stat in
-                if index > 0 {
-                    Rectangle().fill(Palette.hairline).frame(width: 1).padding(.vertical, 12)
-                }
-                VStack(alignment: .leading, spacing: 3) {
-                    SectionTitle(text: stat.title, color: Palette.tint(stat.tint))
+        HStack(spacing: 10) {
+            ForEach(Array(stats.enumerated()), id: \.offset) { _, stat in
+                let tint = Palette.tint(stat.tint)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Circle().fill(tint).frame(width: 7, height: 7)
+                        Text(stat.title)
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
                     Text(stat.value)
-                        .font(.system(size: 36, weight: .semibold, design: .rounded))
+                        .font(.system(size: 34, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .contentTransition(.numericText())
-                    Text(stat.footnote ?? " ")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    if let footnote = stat.footnote {
+                        Text(footnote)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(tint.opacity(0.9))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
                 }
-                .padding(.horizontal, 14)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .card(padding: 14)
             }
         }
-        .padding(.vertical, 12)
-        .card(padding: 0)
         .animation(.snappy, value: stats)
     }
 }
@@ -97,46 +105,46 @@ struct StatusCard: View {
 
     var body: some View {
         let tint = Palette.tint(status.tint)
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                StatusDot(color: tint, pulsing: true)
-                Text(status.pill)
-                    .font(.caption.weight(.bold))
-                    .tracking(0.7)
-                    .foregroundStyle(tint)
-                Spacer()
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    if let until = status.until {
-                        Label(Self.clock(until.timeIntervalSince(context.date)), systemImage: "hourglass")
-                    } else if let since = status.since {
-                        Label(Self.clock(context.date.timeIntervalSince(since)), systemImage: "timer")
-                    }
-                }
-                .font(.caption.weight(.semibold))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-            }
-            HStack(alignment: .top, spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center, spacing: 12) {
                 if let symbol = status.symbol {
                     Image(systemName: symbol)
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(tint)
-                        .frame(width: 38, height: 38)
-                        .background(tint.opacity(0.16), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 42, height: 42)
+                        .background(tint.gradient, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
                         .symbolEffect(.pulse, options: .repeating)
                 }
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        StatusDot(color: tint, pulsing: true, size: 6)
+                        Text(status.pill)
+                            .font(.caption2.weight(.heavy))
+                            .tracking(0.8)
+                            .foregroundStyle(tint)
+                        Spacer(minLength: 4)
+                        TimelineView(.periodic(from: .now, by: 1)) { context in
+                            if let until = status.until {
+                                Label(Self.clock(until.timeIntervalSince(context.date)), systemImage: "hourglass")
+                            } else if let since = status.since {
+                                Text(Self.clock(context.date.timeIntervalSince(since)))
+                            }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                    }
                     Text(status.title)
                         .font(.headline)
+                        .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
-                    if let detail = status.detail, !detail.isEmpty {
-                        Text(detail)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                        .contentTransition(.opacity)
                 }
-                Spacer(minLength: 0)
+            }
+            if let detail = status.detail, !detail.isEmpty, !Self.repeats(detail, status.title) {
+                ShortText(text: detail)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
             }
             if let progress = status.progress {
                 ProgressView(value: progress).tint(tint)
@@ -146,7 +154,7 @@ struct StatusCard: View {
                     ForEach(Array(status.counters.enumerated()), id: \.offset) { _, counter in
                         VStack(spacing: 1) {
                             Text(counter.value)
-                                .font(.system(size: 19, weight: .semibold, design: .rounded))
+                                .font(.system(size: 20, weight: .bold, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundStyle(counter.tint == nil ? Color.primary : Palette.tint(counter.tint))
                                 .contentTransition(.numericText())
@@ -154,12 +162,13 @@ struct StatusCard: View {
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.8)
                         }
                         .frame(maxWidth: .infinity)
                     }
                 }
-                .padding(.vertical, 8)
-                .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.vertical, 10)
+                .background(Color.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
             if !status.actions.isEmpty {
                 ActionsView(actions: status.actions, compact: true)
@@ -167,6 +176,15 @@ struct StatusCard: View {
         }
         .card(tint: tint)
         .animation(.snappy, value: status)
+    }
+
+    /// "Sending to Ann…" under "Sending to Ann" says nothing new.
+    static func repeats(_ detail: String, _ title: String) -> Bool {
+        func plain(_ text: String) -> String {
+            text.lowercased().trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespaces).union(CharacterSet(charactersIn: "…")))
+        }
+        let a = plain(detail), b = plain(title)
+        return !b.isEmpty && (a == b || a.hasPrefix(b) && a.count - b.count < 4)
     }
 
     static func clock(_ interval: TimeInterval) -> String {
@@ -180,16 +198,24 @@ struct NoticeLine: View {
     let notice: RemoteNotice
 
     var body: some View {
+        let quiet = notice.tint == "secondary"
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: notice.symbol)
+                .font(.footnote.weight(.semibold))
                 .foregroundStyle(Palette.tint(notice.tint))
-            Text(notice.text)
-                .font(.subheadline)
-                .foregroundStyle(notice.tint == "secondary" ? Color.secondary : Color.primary)
-                .fixedSize(horizontal: false, vertical: true)
+            ShortText(text: notice.text, lines: quiet ? 1 : 3)
+                .font(.footnote)
+                .foregroundStyle(quiet ? Color.secondary : Color.primary)
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 6)
+        .padding(.horizontal, quiet ? 6 : 12)
+        .padding(.vertical, quiet ? 0 : 10)
+        .background {
+            if !quiet {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Palette.tint(notice.tint).opacity(0.12))
+            }
+        }
     }
 }
 
@@ -208,12 +234,12 @@ struct ActionsView: View {
         VStack(spacing: 10) {
             if let primary {
                 Button { run(primary) } label: {
-                    HStack(spacing: 12) {
+                    HStack(spacing: 14) {
                         if let symbol = primary.symbol {
                             Image(systemName: symbol)
-                                .font(.system(size: 18, weight: .semibold))
-                                .frame(width: 38, height: 38)
-                                .background(.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                                .font(.system(size: 20, weight: .semibold))
+                                .frame(width: 44, height: 44)
+                                .background(.white.opacity(0.2), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                         }
                         VStack(alignment: .leading, spacing: 2) {
                             Text(primary.title).font(.headline)
@@ -221,30 +247,34 @@ struct ActionsView: View {
                                 Text(subtitle)
                                     .font(.caption)
                                     .opacity(0.85)
+                                    .lineLimit(2)
                                     .multilineTextAlignment(.leading)
-                                    .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                         Spacer(minLength: 0)
+                        Image(systemName: "play.fill")
+                            .font(.footnote)
+                            .opacity(0.7)
                     }
                     .foregroundStyle(.white)
-                    .padding(12)
+                    .padding(14)
                     .frame(maxWidth: .infinity)
                     .background(primary.tint == nil ? AnyShapeStyle(Palette.primaryGradient) : AnyShapeStyle(Palette.tint(primary.tint).gradient),
-                                in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                                in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    .shadow(color: (primary.tint == nil ? Palette.accent : Palette.tint(primary.tint)).opacity(0.3), radius: 14, y: 6)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressStyle())
                 .disabled(!primary.enabled)
                 .opacity(primary.enabled ? 1 : 0.45)
             }
             let rest = others
-            if rest.count <= 2 && rest.allSatisfy({ $0.subtitle == nil }) {
+            if !rest.isEmpty, rest.count <= 2, rest.allSatisfy({ $0.title.count <= 16 }) {
                 HStack(spacing: 10) {
                     ForEach(rest) { button($0) }
                 }
             } else {
                 VStack(spacing: 8) {
-                    ForEach(rest) { button($0) }
+                    ForEach(rest) { button($0, wide: true) }
                 }
             }
         }
@@ -267,38 +297,30 @@ struct ActionsView: View {
         client.perform(action.id)
     }
 
-    @ViewBuilder private func button(_ action: RemoteAction) -> some View {
-        let tint = action.style == .destructive ? Palette.danger
-            : action.style == .primary ? Palette.tint(action.tint ?? "accent") : Palette.tint(action.tint ?? "accent")
+    /// Title and symbol only; the Mac's longer help stays on the Mac.
+    @ViewBuilder private func button(_ action: RemoteAction, wide: Bool = false) -> some View {
+        let tint = action.style == .destructive ? Palette.danger : Palette.tint(action.tint ?? "accent")
+        let filled = action.style == .primary
         Button { run(action) } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 if let symbol = action.symbol {
                     Image(systemName: symbol)
                         .font(.system(size: 15, weight: .semibold))
+                        .frame(width: wide ? 22 : nil)
                 }
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(action.title)
-                        .font(.system(size: 15, weight: .semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                    if let subtitle = action.subtitle {
-                        Text(subtitle)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                if action.subtitle != nil { Spacer(minLength: 0) }
+                Text(action.title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                if wide { Spacer(minLength: 0) }
             }
-            .foregroundStyle(action.style == .primary ? Color.white : tint)
-            .padding(.horizontal, 14)
-            .padding(.vertical, action.subtitle == nil ? 12 : 10)
-            .frame(maxWidth: .infinity, alignment: action.subtitle == nil ? .center : .leading)
-            .background(action.style == .primary ? AnyShapeStyle(tint.gradient) : AnyShapeStyle(tint.opacity(0.14)),
-                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .foregroundStyle(filled ? Color.white : tint)
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, minHeight: 48, alignment: wide ? .leading : .center)
+            .background(filled ? AnyShapeStyle(tint.gradient) : AnyShapeStyle(tint.opacity(0.15)),
+                        in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressStyle())
         .disabled(!action.enabled)
         .opacity(action.enabled ? 1 : 0.4)
     }
@@ -310,18 +332,42 @@ struct SectionCard: View {
     let section: RemoteSection
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if let title = section.title { SectionTitle(text: title) }
-            ForEach(section.controls) { control in
+        VStack(alignment: .leading, spacing: 0) {
+            if let title = section.title {
+                SectionTitle(text: title).padding(.bottom, 10)
+            }
+            ForEach(Array(section.controls.enumerated()), id: \.element.id) { index, control in
+                if index > 0, control.separated, section.controls[index - 1].separated {
+                    Divider().overlay(Palette.hairline).padding(.vertical, 2)
+                }
                 ControlView(control: control)
+                    .padding(.vertical, control.compactPadding ? 4 : 8)
             }
             if let footer = section.footer {
-                Text(footer).font(.caption).foregroundStyle(.secondary)
+                ShortText(text: footer, lines: 2)
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .padding(.top, 6)
             }
         }
         .disabled(!section.enabled)
-        .opacity(section.enabled ? 1 : 0.55)
-        .card()
+        .opacity(section.enabled ? 1 : 0.5)
+        .card(padding: 14)
+    }
+}
+
+private extension RemoteControl {
+    /// Rows like toggles and steppers get lines between them.
+    var separated: Bool {
+        switch kind {
+        case .toggle, .number, .info, .choice(_, _, _, .menu): return true
+        default: return false
+        }
+    }
+
+    var compactPadding: Bool {
+        if case .note = kind { return true }
+        return false
     }
 }
 
@@ -330,18 +376,21 @@ struct ControlView: View {
     @EnvironmentObject private var client: RemoteClient
 
     var body: some View {
+        let pending = client.pending[control.id]
         switch control.kind {
         case let .toggle(title, value):
-            Toggle(isOn: Binding(get: { value }, set: { client.set(control.id, .bool($0)) })) {
+            let on: Bool = { if case let .bool(new)? = pending { return new }; return value }()
+            Toggle(isOn: Binding(get: { on }, set: { Haptics.select(); client.set(control.id, .bool($0)) })) {
                 Text(title).font(.subheadline)
             }
             .tint(Palette.accent)
         case let .choice(title, options, value, style):
+            let current: String = { if case let .string(new)? = pending { return new }; return value }()
             if style == .menu {
                 HStack {
                     if let title { Text(title).font(.subheadline) }
                     Spacer()
-                    Picker(title ?? "", selection: Binding(get: { value }, set: { client.set(control.id, .string($0)) })) {
+                    Picker(title ?? "", selection: Binding(get: { current }, set: { client.set(control.id, .string($0)) })) {
                         ForEach(options) { Text($0.title).tag($0.id) }
                     }
                     .pickerStyle(.menu)
@@ -350,37 +399,41 @@ struct ControlView: View {
             } else {
                 VStack(alignment: .leading, spacing: 8) {
                     if let title { SectionTitle(text: title) }
-                    ChipFlow(options: options, selected: [value]) { id in
-                        guard id != value else { return }
-                        Haptics.tap()
+                    ChipFlow(options: options, selected: [current]) { id in
+                        guard id != current else { return }
+                        Haptics.select()
                         client.set(control.id, .string(id))
                     }
                 }
             }
         case let .multi(title, options, values, minimum):
+            let current: [String] = { if case let .strings(new)? = pending { return new }; return values }()
             VStack(alignment: .leading, spacing: 8) {
                 if let title { SectionTitle(text: title) }
-                ChipFlow(options: options, selected: Set(values), multiple: true) { id in
-                    var list = values
+                ChipFlow(options: options, selected: Set(current), multiple: true) { id in
+                    var list = current
                     if let index = list.firstIndex(of: id) {
                         guard list.count > minimum else { Haptics.warning(); return }
                         list.remove(at: index)
                     } else {
                         list.append(id)
                     }
-                    Haptics.tap()
+                    Haptics.select()
                     client.set(control.id, .strings(list))
                 }
             }
         case let .number(title, value, minimum, maximum, step, format, zeroTitle):
-            Stepper(value: Binding(get: { value }, set: { client.set(control.id, .int($0)) }), in: minimum...maximum, step: step) {
+            let current: Int = { if case let .int(new)? = pending { return new }; return value }()
+            Stepper(value: Binding(get: { current }, set: { Haptics.select(); client.set(control.id, .int($0)) }),
+                    in: minimum...maximum, step: step) {
                 HStack {
                     Text(title).font(.subheadline)
                     Spacer()
-                    Text(value == 0 && zeroTitle != nil ? zeroTitle! : format.map { String(format: $0, value) } ?? "\(value)")
+                    Text(current == 0 && zeroTitle != nil ? zeroTitle! : format.map { String(format: $0, current) } ?? "\(current)")
                         .font(.subheadline.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(Palette.accent)
+                        .contentTransition(.numericText())
                 }
             }
         case let .text(title, value, placeholder):
@@ -392,10 +445,9 @@ struct ControlView: View {
                 Text(value).font(.subheadline).foregroundStyle(.secondary)
             }
         case let .note(text):
-            Text(text)
+            ShortText(text: text, lines: 2)
                 .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(.tertiary)
         case let .button(action):
             ActionsView(actions: [action], compact: true)
         }
@@ -410,26 +462,40 @@ struct TextSetting: View {
     let placeholder: String
     @EnvironmentObject private var client: RemoteClient
     @State private var draft = ""
-    @State private var editing = false
     @FocusState private var focused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             SectionTitle(text: title)
-            TextField(placeholder, text: $draft)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .focused($focused)
-                .submitLabel(.done)
-                .padding(10)
-                .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .onSubmit { client.set(key, .string(draft)) }
-                .task(id: draft) {
-                    guard focused, draft != value else { return }
-                    try? await Task.sleep(nanoseconds: 600_000_000)
-                    guard !Task.isCancelled else { return }
-                    client.set(key, .string(draft))
+            HStack {
+                Image(systemName: "magnifyingglass")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                TextField(placeholder, text: $draft)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .focused($focused)
+                    .submitLabel(.done)
+                    .onSubmit { client.set(key, .string(draft)) }
+                if !draft.isEmpty && focused {
+                    Button {
+                        draft = ""
+                        client.set(key, .string(""))
+                    } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
                 }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 11)
+            .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .task(id: draft) {
+                guard focused, draft != value else { return }
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard !Task.isCancelled else { return }
+                client.set(key, .string(draft))
+            }
         }
         .onAppear { draft = value }
         .onChange(of: value) { _, new in if !focused { draft = new } }
@@ -452,7 +518,7 @@ struct ChipFlow: View {
                         if let symbol = option.symbol {
                             Image(systemName: symbol)
                                 .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(option.tint != nil ? tint : on ? Color.white : Color.secondary)
+                                .foregroundStyle(option.tint != nil && !on ? tint : on ? Color.white : Color.secondary)
                         } else if multiple && on {
                             Image(systemName: "checkmark").font(.system(size: 11, weight: .bold))
                         }
@@ -463,12 +529,11 @@ struct ChipFlow: View {
                     .padding(.horizontal, 13)
                     .padding(.vertical, 8)
                     .foregroundStyle(on ? Color.white : Color.primary.opacity(0.8))
-                    .background(on ? AnyShapeStyle((option.tint != nil && multiple ? tint : Palette.accent).opacity(0.85).gradient)
+                    .background(on ? AnyShapeStyle((option.tint != nil && multiple ? tint : Palette.accent).opacity(0.9).gradient)
                                    : AnyShapeStyle(Color.white.opacity(0.07)),
                                 in: Capsule())
-                    .overlay(Capsule().strokeBorder(on ? Color.clear : Palette.hairline))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressStyle())
             }
         }
         .animation(.snappy(duration: 0.2), value: selected)
@@ -484,48 +549,50 @@ struct GoalCard: View {
     @State private var entry = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let done = (goal.count ?? 0) >= goal.goal
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
                 SectionTitle(text: goal.title)
                 Spacer()
                 if goal.editKey != nil {
-                    Button(goal.count == nil ? "Enter count" : "Correct") {
+                    Button(goal.count == nil ? "Enter" : "Correct") {
                         entry = goal.count.map(String.init) ?? ""
                         editing = true
                     }
-                    .font(.caption.weight(.semibold))
+                    .font(.footnote.weight(.semibold))
                     .tint(Palette.accent)
                 }
             }
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(goal.count.map { $0.formatted() } ?? "–")
-                    .font(.system(size: 30, weight: .semibold, design: .rounded))
+                    .font(.system(size: 32, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .contentTransition(.numericText())
                 Text("/ \(goal.goal.formatted())")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
-                if let count = goal.count, count >= goal.goal {
-                    Label("Done", systemImage: "checkmark.seal.fill")
-                        .font(.caption.weight(.semibold))
+                if done {
+                    Image(systemName: "checkmark.seal.fill")
+                        .font(.title3)
                         .foregroundStyle(Palette.success)
+                } else if let estimate = goal.estimate {
+                    Label(estimate, systemImage: "clock")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             }
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.white.opacity(0.08))
-                    Capsule().fill(Palette.primaryGradient)
+                    Capsule().fill(done ? AnyShapeStyle(Palette.success.gradient) : AnyShapeStyle(Palette.primaryGradient))
                         .frame(width: geometry.size.width * min(1, Double(goal.count ?? 0) / Double(max(1, goal.goal))))
                 }
             }
-            .frame(height: 6)
-            Text(goal.detail)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if let estimate = goal.estimate {
-                Label(estimate, systemImage: "clock")
+            .frame(height: 8)
+            if !goal.detail.isEmpty {
+                ShortText(text: goal.detail, lines: 1)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -539,7 +606,7 @@ struct GoalCard: View {
                 if let key = goal.editKey, let count = Int(digits) { client.set(key, .int(count)) }
             }
         } message: {
-            Text("Type the number the iPhone shows.")
+            Text("The number the iPhone shows.")
         }
     }
 }
@@ -548,11 +615,26 @@ struct GoalCard: View {
 
 struct RowsCard: View {
     let rows: RemoteRows
-    @EnvironmentObject private var client: RemoteClient
+    /// Long lists show this many until "Show all".
+    private let preview = 5
+    @State private var expanded = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if let title = rows.title { SectionTitle(text: title) }
+        let shown = expanded ? rows.rows : Array(rows.rows.prefix(preview))
+        VStack(alignment: .leading, spacing: 6) {
+            if let title = rows.title {
+                HStack {
+                    SectionTitle(text: title)
+                    Spacer()
+                    if rows.rows.count > preview {
+                        Text("\(rows.rows.count)")
+                            .font(.footnote.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .padding(.bottom, 2)
+            }
             if rows.rows.isEmpty, let empty = rows.empty {
                 Text(empty)
                     .font(.subheadline)
@@ -560,22 +642,40 @@ struct RowsCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             VStack(spacing: 0) {
-                ForEach(Array(rows.rows.enumerated()), id: \.element.id) { index, row in
+                ForEach(Array(shown.enumerated()), id: \.element.id) { index, row in
                     if index > 0 {
                         Rectangle().fill(Palette.hairline).frame(height: 1)
-                            .padding(.leading, row.symbol == nil && row.image == nil ? 0 : 40)
+                            .padding(.leading, row.symbol == nil && row.image == nil ? 0 : 42)
                     }
                     RowView(row: row)
                 }
             }
+            if rows.rows.count > preview {
+                Button {
+                    Haptics.tap()
+                    withAnimation(.snappy) { expanded.toggle() }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(expanded ? "Show less" : "Show all")
+                        Image(systemName: "chevron.down")
+                            .rotationEffect(.degrees(expanded ? 180 : 0))
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Palette.accent)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 6)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
             if let footer = rows.footer {
-                Text(footer)
+                ShortText(text: footer, lines: 1)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(.tertiary)
+                    .padding(.top, 2)
             }
         }
-        .card()
+        .card(padding: 14)
     }
 }
 
@@ -584,7 +684,7 @@ struct RowView: View {
     @EnvironmentObject private var client: RemoteClient
 
     var body: some View {
-        let content = HStack(spacing: 10) {
+        let content = HStack(spacing: 12) {
             if let image = row.image, let url = URL(string: image) {
                 AsyncImage(url: url) { phase in
                     if let image = phase.image {
@@ -596,11 +696,12 @@ struct RowView: View {
                 .frame(width: 30, height: 30)
             } else if let symbol = row.symbol {
                 Image(systemName: symbol)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Palette.tint(row.tint))
-                    .frame(width: 30)
+                    .frame(width: 30, height: 30)
+                    .background(Palette.tint(row.tint).opacity(0.14), in: Circle())
             }
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 1) {
                 Text(row.title)
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
@@ -608,27 +709,37 @@ struct RowView: View {
                     Text(detail)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(2)
+                        .lineLimit(1)
                 }
             }
             Spacer(minLength: 6)
             if let trailing = row.trailing, !trailing.isEmpty {
-                Text(trailing)
-                    .font(.caption.weight(row.action == nil ? .regular : .semibold))
-                    .foregroundStyle(row.action == nil ? Color.secondary : Palette.tint(row.tint ?? "accent"))
-                    .monospacedDigit()
+                if row.action != nil {
+                    Text(trailing)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Palette.tint(row.tint ?? "accent"))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Palette.tint(row.tint ?? "accent").opacity(0.15), in: Capsule())
+                } else {
+                    Text(trailing)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
             }
             if let checked = row.checked {
                 Image(systemName: checked ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 19))
-                    .foregroundStyle(checked ? Palette.accent : Color.secondary.opacity(0.6))
+                    .font(.system(size: 20))
+                    .foregroundStyle(checked ? Palette.accent : Color.secondary.opacity(0.5))
+                    .contentTransition(.symbolEffect(.replace))
             } else if row.action != nil && row.trailing == nil {
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.bold))
                     .foregroundStyle(.tertiary)
             }
         }
-        .padding(.vertical, 8)
+        .padding(.vertical, 7)
         .contentShape(Rectangle())
         .opacity(row.enabled ? 1 : 0.5)
 
@@ -637,7 +748,7 @@ struct RowView: View {
                 Haptics.tap()
                 client.perform(action)
             } label: { content }
-            .buttonStyle(.plain)
+            .buttonStyle(PressStyle())
         } else {
             content
         }

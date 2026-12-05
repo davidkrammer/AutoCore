@@ -17,6 +17,8 @@ struct SavedMac: Codable, Equatable {
     var macID: UUID
     var name: String
     var key: Data
+    /// The Bonjour service name, to connect at launch without browsing first.
+    var service: String?
 }
 
 /// Talks to the app on the Mac: finds it, pairs once, then keeps the
@@ -54,8 +56,18 @@ final class RemoteClient: ObservableObject {
     private var browser: NWBrowser?
     private var link: RemoteLink?
     private var reconnectTask: Task<Void, Never>?
+    private var connectTimeout: Task<Void, Never>?
     private var isActive = true
     private var pingTask: Task<Void, Never>?
+    /// Keeps the connection for a short while in the background, so a quick
+    /// look at another app needs no reconnect.
+    private var backgroundTask = UIBackgroundTaskIdentifier.invalid
+    private var closeTask: Task<Void, Never>?
+    /// Settings and the tab just tapped, shown until the Mac answers.
+    @Published private(set) var pending: [String: RemoteValue] = [:]
+    @Published private(set) var pendingMode: String?
+    private var pendingTimes: [String: Date] = [:]
+    private var pendingModeTime = Date.distantPast
     private var lastFrameAt = Date.distantPast
     private let remoteID: UUID = {
         let key = "remoteID"
@@ -78,21 +90,60 @@ final class RemoteClient: ObservableObject {
     func becameActive() {
         guard !isDemo else { return }
         isActive = true
+        closeTask?.cancel()
+        closeTask = nil
+        endBackgroundTask()
         startBrowsing()
-        if link == nil { connectToSavedIfFound() }
+        if link == nil {
+            connectToSavedIfFound()
+            // Straight to the saved Mac by name; browsing only if that fails.
+            if link == nil, let saved, let service = saved.service {
+                connect(to: FoundMac(id: service + saved.macID.uuidString, name: service, macID: saved.macID,
+                                     endpoint: .service(name: service, type: RemoteWire.serviceType, domain: "local.", interface: nil)))
+            }
+        } else if case .connected = phase {
+            sendWatch()
+        }
     }
 
     func becameInactive() {
         guard !isDemo else { return }
         isActive = false
         reconnectTask?.cancel()
-        pingTask?.cancel()
-        link?.close(nil)
-        link = nil
         browser?.cancel()
         browser = nil
-        frame = nil
-        if case .connected = phase { phase = .connecting(NSLocalizedString("Reconnecting…", comment: "")) }
+        // No picture in the background; the connection stays a little longer.
+        if case .connected = phase { send(.watch(window: selectedWindow, mode: nil, frames: false)) }
+        endBackgroundTask()
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Remote") { [weak self] in
+            MainActor.assumeIsolated { self?.closeNow() }
+        }
+        closeTask?.cancel()
+        closeTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 25_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.closeNow()
+        }
+    }
+
+    private func closeNow() {
+        closeTask?.cancel()
+        closeTask = nil
+        if !isActive {
+            pingTask?.cancel()
+            connectTimeout?.cancel()
+            link?.close(nil)
+            link = nil
+            frame = nil
+            if case .connected = phase { phase = .connecting(NSLocalizedString("Reconnecting…", comment: "")) }
+        }
+        endBackgroundTask()
+    }
+
+    private func endBackgroundTask() {
+        guard backgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTask)
+        backgroundTask = .invalid
     }
 
     private func startBrowsing() {
@@ -147,6 +198,13 @@ final class RemoteClient: ObservableObject {
         let connection = NWConnection(to: mac.endpoint, using: parameters)
         let link = RemoteLink(connection: connection, label: "remote")
         self.link = link
+        // A Mac that moved or sleeps: give up quickly and browse instead.
+        connectTimeout?.cancel()
+        connectTimeout = Task { [weak self, weak link] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled, let self, let link, self.link === link, !link.isEncrypted else { return }
+            link.close(NSLocalizedString("The Mac did not answer.", comment: ""))
+        }
         let privateKey = Curve25519.KeyAgreement.PrivateKey()
         let nonce = RemoteCipher.randomNonce()
         let hasKey = saved?.macID == mac.macID && saved != nil
@@ -196,18 +254,22 @@ final class RemoteClient: ObservableObject {
             }
             link.encrypt(with: RemoteCipher(shared: shared, pairKey: saved.key, clientNonce: nonce,
                                             serverNonce: welcome.nonce, isServer: false))
-            if saved.name != welcome.macName {
+            if saved.name != welcome.macName || saved.service != mac.name {
                 self.saved?.name = welcome.macName
+                self.saved?.service = mac.name
                 Keychain.saveMac(self.saved)
             }
+            connectTimeout?.cancel()
             phase = .connected
             sendWatch()
             startPing()
         case .pairing:
             link.encrypt(with: RemoteCipher(shared: shared, pairKey: nil, clientNonce: nonce,
                                             serverNonce: welcome.nonce, isServer: false))
+            connectTimeout?.cancel()
             pendingPair = SavedMac(macID: welcome.macID, name: welcome.macName,
-                                   key: RemoteCipher.pairKey(shared: shared, clientNonce: nonce, serverNonce: welcome.nonce))
+                                   key: RemoteCipher.pairKey(shared: shared, clientNonce: nonce, serverNonce: welcome.nonce),
+                                   service: mac.name)
             phase = .pairing(code: RemoteCipher.pairingCode(shared: shared, clientNonce: nonce, serverNonce: welcome.nonce),
                              mac: welcome.macName)
         }
@@ -249,10 +311,22 @@ final class RemoteClient: ObservableObject {
                 if selectedWindow != state.window { sendWatch() }
             }
             self.state = state
+            // The Mac has answered what was tapped.
+            let now = Date()
+            pendingTimes = pendingTimes.filter { now.timeIntervalSince($0.value) < 0.35 }
+            pending = pending.filter { pendingTimes[$0.key] != nil }
+            if pendingMode != nil, now.timeIntervalSince(pendingModeTime) >= 0.35 { pendingMode = nil }
         case let .result(ok, message):
             if case .pairing = phase {
                 phase = .failed(message)
                 return
+            }
+            if !ok {
+                // Show the Mac's value again.
+                pending.removeAll()
+                pendingTimes.removeAll()
+                pendingMode = nil
+                Haptics.warning()
             }
             toast = Toast(text: message, isError: !ok)
         case .paired:
@@ -276,6 +350,7 @@ final class RemoteClient: ObservableObject {
         guard self.link === link else { return }
         self.link = nil
         pingTask?.cancel()
+        connectTimeout?.cancel()
         frame = nil
         guard isActive else { return }
         if case .pairing = phase {
@@ -290,7 +365,7 @@ final class RemoteClient: ObservableObject {
         phase = .connecting(NSLocalizedString("Reconnecting…", comment: ""))
         reconnectTask?.cancel()
         reconnectTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            try? await Task.sleep(nanoseconds: 500_000_000)
             guard let self, !Task.isCancelled, self.isActive, self.link == nil else { return }
             // Bonjour may have lost the Mac for a moment; browse again.
             self.browser?.cancel()
@@ -354,8 +429,18 @@ final class RemoteClient: ObservableObject {
     func select(mode: String) {
         guard let window = selectedWindow else { return }
         if isDemo { state?.mode = mode; return }
+        pendingMode = mode
+        let time = Date()
+        pendingModeTime = time
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            if self?.pendingModeTime == time { self?.pendingMode = nil }
+        }
         send(.watch(window: window, mode: mode, frames: wantsFrames))
     }
+
+    /// The tab on screen: the one just tapped until the Mac shows it.
+    var currentMode: String? { pendingMode ?? state?.mode }
 
     private func sendWatch() {
         guard case .connected = phase else { return }
@@ -380,6 +465,15 @@ final class RemoteClient: ObservableObject {
 
     func set(_ key: String, _ value: RemoteValue) {
         guard let window = state?.window else { return }
+        pending[key] = value
+        let time = Date()
+        pendingTimes[key] = time
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            guard let self, self.pendingTimes[key] == time else { return }
+            self.pendingTimes[key] = nil
+            self.pending[key] = nil
+        }
         send(.set(window: window, key: key, value: value))
     }
 

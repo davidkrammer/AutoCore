@@ -27,7 +27,8 @@ struct LiveView: View {
                         .resizable()
                         .interpolation(.medium)
                         .frame(width: rect.width, height: rect.height)
-                        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 30, style: .continuous).strokeBorder(Palette.hairline))
                         .position(x: rect.midX, y: rect.midY)
                         .accessibilityLabel(Text("Mirrored iPhone screen"))
                     if let dragLine {
@@ -66,7 +67,7 @@ struct LiveView: View {
                 typed = ""
             }
         } message: {
-            Text("Tap a text field on the iPhone first, then send the text.")
+            Text("Tap a text field on the iPhone first.")
         }
     }
 
@@ -76,21 +77,21 @@ struct LiveView: View {
                 Image(systemName: "iphone.slash")
                     .font(.system(size: 40, weight: .light))
                     .foregroundStyle(.secondary)
-                Text("No iPhone in \(window.name)")
+                Text("No iPhone mirrored")
                     .font(.headline)
-                Text("Connect one in the iPhone tab.")
-                    .font(.subheadline)
+                Text("Tap the account button to connect one.")
+                    .font(.footnote)
                     .foregroundStyle(.secondary)
             } else {
                 ProgressView()
-                Text("Loading the picture…")
-                    .font(.subheadline)
+                Text("Loading…")
+                    .font(.footnote)
                     .foregroundStyle(.secondary)
             }
         }
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 30, style: .continuous))
     }
 
     /// What runs, with Stop, so the picture stays free for watching.
@@ -98,14 +99,16 @@ struct LiveView: View {
         if let status = runningStatus {
             HStack(spacing: 10) {
                 StatusDot(color: Palette.tint(status.tint), pulsing: true)
-                VStack(alignment: .leading, spacing: 1) {
+                    .padding(.leading, 4)
+                VStack(alignment: .leading, spacing: 0) {
                     Text(status.pill)
-                        .font(.caption2.weight(.bold))
+                        .font(.caption2.weight(.heavy))
                         .tracking(0.6)
                         .foregroundStyle(Palette.tint(status.tint))
                     Text(status.title)
                         .font(.footnote.weight(.semibold))
                         .lineLimit(1)
+                        .contentTransition(.opacity)
                 }
                 Spacer(minLength: 4)
                 if let stop = status.actions.first(where: { $0.style == .destructive }) {
@@ -113,25 +116,29 @@ struct LiveView: View {
                         Haptics.tap()
                         client.perform(stop.id)
                     } label: {
-                        Label(stop.title, systemImage: stop.symbol ?? "stop.fill")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(Palette.danger)
+                        Image(systemName: stop.symbol ?? "stop.fill")
+                            .font(.footnote.weight(.bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .background(Palette.danger.gradient, in: Circle())
                     }
-                    .buttonStyle(.glass)
+                    .buttonStyle(PressStyle())
+                    .accessibilityLabel(Text(stop.title))
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .padding(.horizontal, 12)
-            .padding(.top, 6)
+            .padding(.leading, 12)
+            .padding(.trailing, 6)
+            .padding(.vertical, 6)
+            .glassEffect(.regular, in: Capsule())
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
         } else if let window, window.busy {
-            Text("A run controls the iPhone. Stop it to tap by hand.")
-                .font(.footnote)
+            Label("Taps are off while a run controls the iPhone", systemImage: "hand.raised.slash")
+                .font(.footnote.weight(.medium))
                 .padding(.horizontal, 14)
-                .padding(.vertical, 8)
+                .padding(.vertical, 9)
                 .glassEffect(.regular, in: Capsule())
-                .padding(.top, 6)
+                .padding(.top, 4)
         }
     }
 
