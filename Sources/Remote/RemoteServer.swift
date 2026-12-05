@@ -160,10 +160,10 @@ final class RemoteServer: ObservableObject {
     func loadRemotesIfNeeded() {
         guard remotesUnread, let stored = RemotePairingStore.load() else { return }
         remotesUnread = false
-        var merged = stored
-        for remote in remotes where !merged.contains(where: { $0.id == remote.id }) { merged.append(remote) }
+        // iPhones allowed meanwhile hold newer keys than the file.
+        let merged = stored.filter { old in !remotes.contains { $0.id == old.id } } + remotes
         remotes = merged
-        if !stored.isEmpty { RemotePairingStore.save(remotes) }
+        if !merged.isEmpty { RemotePairingStore.save(remotes) }
         if let unlockObserver { DistributedNotificationCenter.default().removeObserver(unlockObserver) }
         unlockObserver = nil
     }
@@ -259,6 +259,36 @@ final class RemoteServer: ObservableObject {
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             link.close(nil)
         }
+    }
+
+    /// `remote-allow.json` in the app's folder, e.g. {"code":"123456"}:
+    /// allows the iPhone that is pairing when the codes match, without the
+    /// Mac's screen (it is often locked). Writing that folder already needs
+    /// this Mac account. The file is removed either way.
+    static var shellApprovalURL: URL { AppData.file("remote-allow.json") }
+
+    private func checkShellApproval() {
+        let url = Self.shellApprovalURL
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        defer { try? FileManager.default.removeItem(at: url) }
+        struct Approval: Decodable { var code: String }
+        guard let data = try? Data(contentsOf: url),
+              let approval = try? JSONDecoder().decode(Approval.self, from: data) else {
+            log("remote-allow.json unreadable")
+            return
+        }
+        let code = approval.code.filter(\.isNumber)
+        guard let request = pairingRequest else {
+            log("remote-allow.json: no iPhone is pairing")
+            return
+        }
+        guard code == request.code else {
+            log("remote-allow.json: code does not match \(request.name)")
+            declinePairing()
+            return
+        }
+        log("Allowed \(request.name) from remote-allow.json")
+        approvePairing()
     }
 
     func declinePairing() {
@@ -488,6 +518,7 @@ final class RemoteServer: ObservableObject {
                     try? await Task.sleep(nanoseconds: 500_000_000)
                     guard let self else { return }
                     for session in self.sessions.values where session.isActive { self.push(session, force: false) }
+                    self.checkShellApproval()
                 }
             }
         }
