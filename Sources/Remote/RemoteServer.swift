@@ -3,7 +3,10 @@ import Combine
 import CoreImage
 import CryptoKit
 import Foundation
+import ImageIO
 import Network
+import UniformTypeIdentifiers
+import VideoToolbox
 
 /// An iPhone allowed to control the app.
 struct PairedRemote: Codable, Identifiable, Equatable {
@@ -112,10 +115,11 @@ final class RemoteServer: ObservableObject {
     private var sessions: [UUID: RemoteSession] = [:]
     private var stateTask: Task<Void, Never>?
     private var frameTask: Task<Void, Never>?
-    private let frames = RemoteFrameEncoder()
+    private var frames = RemoteFrameEncoder()
     /// Per window: the last encoded frame.
     private var frameCache: [UUID: (serial: UInt64, jpeg: Data)] = [:]
-    private var encoding: Set<UUID> = []
+    /// Per window: when its frame started encoding.
+    private var encoding: [UUID: Date] = [:]
     private var restartTask: Task<Void, Never>?
 
     static var macName: String {
@@ -454,7 +458,7 @@ final class RemoteServer: ObservableObject {
         if frameTask == nil {
             frameTask = Task { [weak self] in
                 while !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: 80_000_000)
+                    try? await Task.sleep(nanoseconds: 50_000_000)
                     self?.pumpFrames()
                 }
             }
@@ -532,15 +536,26 @@ final class RemoteServer: ObservableObject {
                 session.link.send(RemotePayload.frame(window: windowID, jpeg: cached.jpeg))
                 continue
             }
-            guard !encoding.contains(windowID) else { continue }
-            encoding.insert(windowID)
+            if let started = encoding[windowID] {
+                // A stuck encoder would end the picture for good: start a new one.
+                guard Date().timeIntervalSince(started) > 2 else { continue }
+                log("Frame encoder stuck; starting a new one")
+                frames = RemoteFrameEncoder()
+                encoding.removeAll()
+            }
+            let started = Date()
+            encoding[windowID] = started
             let box = PixelBufferBox(buffer: current.buffer)
             let serial = current.serial
+            let encoder = frames
             Task { [weak self] in
-                let jpeg = await self?.frames.jpeg(box)
-                guard let self else { return }
-                self.encoding.remove(windowID)
-                if let jpeg { self.frameCache[windowID] = (serial, jpeg) }
+                let jpeg = await encoder.jpeg(box)
+                guard let self, self.encoding[windowID] == started else { return }
+                self.encoding[windowID] = nil
+                guard let jpeg else { return }
+                self.frameCache[windowID] = (serial, jpeg)
+                // Send it now rather than on the next tick.
+                self.pumpFrames()
             }
         }
     }
@@ -554,25 +569,61 @@ struct PixelBufferBox: @unchecked Sendable {
     let buffer: CVPixelBuffer
 }
 
-/// Turns mirror frames into small JPEGs off the main thread.
+/// Turns mirror frames into small JPEGs off the main thread: VideoToolbox
+/// scales and converts in hardware, ImageIO writes the JPEG. (Core Image's
+/// JPEG path could hang for good and end the Remote's picture.)
 final class RemoteFrameEncoder: @unchecked Sendable {
-    private let context = CIContext(options: [.cacheIntermediates: false])
     private let queue = DispatchQueue(label: "autocore.remote.jpeg", qos: .userInitiated)
-    /// Wide enough for a sharp picture on an iPhone, small enough for ten a second.
-    private let width: CGFloat = 640
+    private var transfer: VTPixelTransferSession?
+    private var pool: CVPixelBufferPool?
+    private var poolSize = (width: 0, height: 0)
+    /// Sharp on a large iPhone, small enough for many a second.
+    private let width = 720
 
     func jpeg(_ box: PixelBufferBox) async -> Data? {
         await withCheckedContinuation { continuation in
-            queue.async { [context, width] in
-                let image = CIImage(cvPixelBuffer: box.buffer)
-                let scale = min(1, width / max(1, image.extent.width))
-                let scaled = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-                let data = context.jpegRepresentation(
-                    of: scaled, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
-                    options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.55])
-                continuation.resume(returning: data)
+            queue.async { [self] in
+                continuation.resume(returning: encode(box.buffer))
             }
         }
+    }
+
+    private func encode(_ source: CVPixelBuffer) -> Data? {
+        let sourceWidth = CVPixelBufferGetWidth(source)
+        let sourceHeight = CVPixelBufferGetHeight(source)
+        guard sourceWidth > 0, sourceHeight > 0 else { return nil }
+        let scale = min(1, Double(width) / Double(sourceWidth))
+        let target = (width: max(2, Int(Double(sourceWidth) * scale) & ~1), height: max(2, Int(Double(sourceHeight) * scale) & ~1))
+        if transfer == nil {
+            var session: VTPixelTransferSession?
+            VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &session)
+            if let session {
+                VTSessionSetProperty(session, key: kVTPixelTransferPropertyKey_ScalingMode, value: kVTScalingMode_Normal)
+            }
+            transfer = session
+        }
+        if pool == nil || poolSize != target {
+            let attributes: [String: Any] = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                                             kCVPixelBufferWidthKey as String: target.width,
+                                             kCVPixelBufferHeightKey as String: target.height,
+                                             kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()]
+            var newPool: CVPixelBufferPool?
+            CVPixelBufferPoolCreate(nil, nil, attributes as CFDictionary, &newPool)
+            pool = newPool
+            poolSize = target
+        }
+        guard let transfer, let pool else { return nil }
+        var output: CVPixelBuffer?
+        CVPixelBufferPoolCreatePixelBuffer(nil, pool, &output)
+        guard let output, VTPixelTransferSessionTransferImage(transfer, from: source, to: output) == noErr else { return nil }
+        var image: CGImage?
+        VTCreateCGImageFromCVPixelBuffer(output, options: nil, imageOut: &image)
+        guard let image else { return nil }
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.6] as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return data as Data
     }
 }
 
