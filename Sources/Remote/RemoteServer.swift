@@ -22,14 +22,19 @@ struct PairedRemote: Codable, Identifiable, Equatable {
 enum RemotePairingStore {
     static var url: URL { AppData.shared.appendingPathComponent("remotes.json") }
 
-    static func load() -> [PairedRemote] {
-        guard let data = try? Data(contentsOf: url) else { return [] }
+    /// Nil while the file exists but macOS does not let the app read it
+    /// yet: older versions saved it readable only while the Mac is unlocked.
+    static func load() -> [PairedRemote]? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
+        guard let data = try? Data(contentsOf: url) else { return nil }
         return (try? JSONDecoder.remote.decode([PairedRemote].self, from: data)) ?? []
     }
 
     static func save(_ remotes: [PairedRemote]) {
         guard let data = try? JSONEncoder.remote.encode(remotes) else { return }
-        try? data.write(to: url, options: [.atomic, .completeFileProtection])
+        // Readable after the first login, so the Remote works while the Mac
+        // is locked (the mini usually is).
+        try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
@@ -98,7 +103,10 @@ final class RemoteSession {
 final class RemoteServer: ObservableObject {
     static let shared = RemoteServer()
 
-    @Published private(set) var remotes: [PairedRemote] = RemotePairingStore.load()
+    @Published private(set) var remotes: [PairedRemote] = []
+    /// remotes.json exists but could not be read yet (Mac locked since launch).
+    private var remotesUnread = true
+    private var unlockObserver: NSObjectProtocol?
     /// Remotes connected right now.
     @Published private(set) var connected: Set<UUID> = []
     @Published var pairingRequest: RemotePairingRequest?
@@ -135,8 +143,35 @@ final class RemoteServer: ObservableObject {
     }
 
     func startIfEnabled() {
+        loadRemotesIfNeeded()
+        if remotesUnread, unlockObserver == nil {
+            unlockObserver = DistributedNotificationCenter.default().addObserver(
+                forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { RemoteServer.shared.loadRemotesIfNeeded() }
+            }
+        }
         guard isEnabled, mayListen else { return }
         start()
+    }
+
+    /// Reads the allowed iPhones once macOS lets the app, keeps any allowed
+    /// meanwhile, and saves them again with the protection that stays
+    /// readable while the Mac is locked.
+    func loadRemotesIfNeeded() {
+        guard remotesUnread, let stored = RemotePairingStore.load() else { return }
+        remotesUnread = false
+        var merged = stored
+        for remote in remotes where !merged.contains(where: { $0.id == remote.id }) { merged.append(remote) }
+        remotes = merged
+        if !stored.isEmpty { RemotePairingStore.save(remotes) }
+        if let unlockObserver { DistributedNotificationCenter.default().removeObserver(unlockObserver) }
+        unlockObserver = nil
+    }
+
+    /// Never over a file that could not be read yet; the merge saves later.
+    private func saveRemotes() {
+        guard !remotesUnread else { return }
+        RemotePairingStore.save(remotes)
     }
 
     private func start() {
@@ -216,7 +251,7 @@ final class RemoteServer: ObservableObject {
         remotes.removeAll { $0.id == hello.remoteID }
         remotes.append(PairedRemote(id: hello.remoteID, name: hello.name, model: hello.model, key: key,
                                     pairedAt: Date(), lastSeen: Date()))
-        RemotePairingStore.save(remotes)
+        saveRemotes()
         session.send(.paired(macID: RemotePairingStore.macID))
         log("Paired \(hello.name)")
         let link = session.link
@@ -240,7 +275,7 @@ final class RemoteServer: ObservableObject {
 
     func forget(_ remote: PairedRemote) {
         remotes.removeAll { $0.id == remote.id }
-        RemotePairingStore.save(remotes)
+        saveRemotes()
         for session in sessions.values where session.remoteID == remote.id {
             session.link.close("Removed on the Mac")
         }
@@ -317,6 +352,7 @@ final class RemoteServer: ObservableObject {
         }
         session.remoteID = hello.remoteID
         session.name = hello.name
+        loadRemotesIfNeeded()
         let known = remotes.first { $0.id == hello.remoteID }
         if let known, hello.hasKey {
             session.link.sendJSONThenEncrypt(
@@ -361,7 +397,7 @@ final class RemoteServer: ObservableObject {
             connected.insert(remote)
             if let index = remotes.firstIndex(where: { $0.id == remote }) {
                 remotes[index].lastSeen = Date()
-                RemotePairingStore.save(remotes)
+                saveRemotes()
             }
             log("\(session.name) connected")
         }
